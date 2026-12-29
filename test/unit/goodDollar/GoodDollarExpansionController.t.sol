@@ -36,6 +36,8 @@ contract GoodDollarExpansionControllerTest is Test {
 
   event ExpansionUBIMinted(bytes32 indexed exchangeId, uint256 amount);
 
+  event MintFromInterestEnabledUpdated(bool enabled);
+
   /* ------------------------------------------- */
 
   ERC20Mock public reserveToken;
@@ -108,6 +110,7 @@ contract GoodDollarExpansionControllerTest_initializerSettersGetters is GoodDoll
     assertEq(expansionController.reserve(), reserveAddress);
     assertEq(address(expansionController.goodDollarExchangeProvider()), exchangeProvider);
     assertEq(expansionController.AVATAR(), avatarAddress);
+    assertFalse(expansionController.isMintFromInterestEnabled());
   }
 
   /* ---------- Getters ---------- */
@@ -265,6 +268,31 @@ contract GoodDollarExpansionControllerTest_initializerSettersGetters is GoodDoll
     assertEq(config.expansionFrequency, expansionFrequency);
     assertEq(config.lastExpansion, 0);
   }
+
+  function test_setMintFromInterestEnabled_whenCallerIsNotAvatar_shouldRevert() public {
+    vm.prank(makeAddr("NotAvatar"));
+    vm.expectRevert("Only Avatar can call this function");
+    expansionController.setMintFromInterestEnabled(true);
+  }
+
+  function test_setMintFromInterestEnabled_whenCallerIsOwner_shouldRevert() public {
+    vm.expectRevert("Only Avatar can call this function");
+    expansionController.setMintFromInterestEnabled(true);
+  }
+
+  function test_setMintFromInterestEnabled_whenCallerIsAvatar_shouldUpdateAndEmit() public {
+    vm.startPrank(avatarAddress);
+    vm.expectEmit(true, true, true, true);
+    emit MintFromInterestEnabledUpdated(true);
+    expansionController.setMintFromInterestEnabled(true);
+    assertTrue(expansionController.isMintFromInterestEnabled());
+
+    vm.expectEmit(true, true, true, true);
+    emit MintFromInterestEnabledUpdated(false);
+    expansionController.setMintFromInterestEnabled(false);
+    assertFalse(expansionController.isMintFromInterestEnabled());
+    vm.stopPrank();
+  }
 }
 
 contract GoodDollarExpansionControllerTest_mintUBIFromInterest is GoodDollarExpansionControllerTest {
@@ -273,14 +301,23 @@ contract GoodDollarExpansionControllerTest_mintUBIFromInterest is GoodDollarExpa
   function setUp() public override {
     super.setUp();
     expansionController = initializeGoodDollarExpansionController();
-    vm.prank(avatarAddress);
+    vm.startPrank(avatarAddress);
     expansionController.setExpansionConfig(exchangeId, expansionRate, expansionFrequency);
+    expansionController.setMintFromInterestEnabled(true);
+    vm.stopPrank();
 
     vm.mockCall(
       exchangeProvider,
       abi.encodeWithSelector(IGoodDollarExchangeProvider(exchangeProvider).mintFromInterest.selector),
       abi.encode(1000e18)
     );
+  }
+
+  function test_mintUBIFromInterest_whenDisabled_shouldRevert() public {
+    vm.prank(avatarAddress);
+    expansionController.setMintFromInterestEnabled(false);
+    vm.expectRevert("Mint from interest is disabled");
+    expansionController.mintUBIFromInterest(exchangeId, 1000e18);
   }
 
   function test_mintUBIFromInterest_whenReserveInterestIs0_shouldRevert() public {
@@ -319,14 +356,23 @@ contract GoodDollarExpansionControllerTest_mintUBIFromReserveBalance is GoodDoll
   function setUp() public override {
     super.setUp();
     expansionController = initializeGoodDollarExpansionController();
-    vm.prank(avatarAddress);
+    vm.startPrank(avatarAddress);
     expansionController.setExpansionConfig(exchangeId, expansionRate, expansionFrequency);
+    expansionController.setMintFromInterestEnabled(true);
+    vm.stopPrank();
 
     vm.mockCall(
       exchangeProvider,
       abi.encodeWithSelector(IGoodDollarExchangeProvider(exchangeProvider).mintFromInterest.selector),
       abi.encode(1000e18)
     );
+  }
+
+  function test_mintUBIFromReserveBalance_whenDisabled_shouldRevert() public {
+    vm.prank(avatarAddress);
+    expansionController.setMintFromInterestEnabled(false);
+    vm.expectRevert("Mint from interest is disabled");
+    expansionController.mintUBIFromReserveBalance(exchangeId);
   }
 
   function test_mintUBIFromReserveBalance_whenAdditionalReserveBalanceIs0_shouldReturn0() public {
@@ -722,8 +768,10 @@ contract GoodDollarExpansionControllerIntegrationTest is GoodDollarExpansionCont
       abi.encodeWithSelector(IReserve(reserveAddress).isCollateralAsset.selector, address(reserveToken6DecimalsMock)),
       abi.encode(true)
     );
-    vm.prank(avatarAddress);
+    vm.startPrank(avatarAddress);
     exchangeId = _exchangeProvider.createExchange(poolExchange);
+    _expansionController.setMintFromInterestEnabled(true);
+    vm.stopPrank();
   }
 
   function test_mintUBIFromReserveBalance_whenReserveTokenHas6Decimals_shouldMintAndEmit() public {

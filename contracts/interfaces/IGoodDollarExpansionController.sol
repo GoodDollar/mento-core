@@ -71,6 +71,12 @@ interface IGoodDollarExpansionController {
    */
   event ExpansionUBIMinted(bytes32 indexed exchangeId, uint256 amount);
 
+  /**
+   * @notice Emitted when minting UBI from interest or reserve balance is enabled or disabled.
+   * @param enabled Whether minting from interest/reserve balance is enabled.
+   */
+  event MintFromInterestEnabledUpdated(bool enabled);
+
   /* ------- Functions ------- */
 
   /**
@@ -125,6 +131,12 @@ interface IGoodDollarExpansionController {
    * @param expansionFrequency The frequency of expansion.
    */
   function setExpansionConfig(bytes32 exchangeId, uint64 expansionRate, uint32 expansionFrequency) external;
+
+  /**
+   * @notice Enables or disables minting UBI via `mintUBIFromInterest` and `mintUBIFromReserveBalance`.
+   * @param enabled True to enable, false to disable.
+   */
+  function setMintFromInterestEnabled(bool enabled) external;
 
   /**
    * @notice Mints UBI as G$ tokens for a given pool from collected reserve interest.

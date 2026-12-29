@@ -1889,6 +1889,71 @@ contract BancorExchangeProviderTest_swapIn is BancorExchangeProviderTest {
     assertTrue(amountOut6Decimals * 1e12 < amountOut18Decimals);
     assertEq(amountOut6Decimals, (amountOut18Decimals / 1e12));
   }
+
+  function test_swapIn_whenAmountInIsZero_shouldRevert() public {
+    BancorExchangeProvider bancorExchangeProvider = initializeBancorExchangeProvider();
+    bytes32 exchangeId = bancorExchangeProvider.createExchange(poolExchange1);
+    vm.prank(brokerAddress);
+    vm.expectRevert("amountIn must be greater than 0");
+    bancorExchangeProvider.swapIn(exchangeId, address(reserveToken), address(token), 0);
+  }
+
+  function test_swapIn_whenAmountOutRoundsToZero_shouldRevert() public {
+    BancorExchangeProvider bancorExchangeProvider = initializeBancorExchangeProvider();
+    bytes32 exchangeId = bancorExchangeProvider.createExchange(poolExchange3);
+    vm.prank(brokerAddress);
+    vm.expectRevert("amountOut must be greater than 0");
+    bancorExchangeProvider.swapIn(exchangeId, address(token), address(reserveTokenWith6Decimals), 10);
+  }
+
+  function test_swapIn_whenTinyTokenSellsWith18DecimalReserve_shouldNeverDecreaseReserveRatio() public {
+    BancorExchangeProvider bancorExchangeProvider = initializeBancorExchangeProvider();
+    IBancorExchangeProvider.PoolExchange memory pool = IBancorExchangeProvider.PoolExchange({
+      reserveAsset: address(reserveToken),
+      tokenAddress: address(token),
+      tokenSupply: 3_888_242_874 * 1e18,
+      reserveBalance: 183_837 * 1e18,
+      reserveRatio: 38_294_569,
+      exitContribution: 10_000_000
+    });
+    bytes32 exchangeId = bancorExchangeProvider.createExchange(pool);
+    uint32 ratioBefore = bancorExchangeProvider.getPoolExchange(exchangeId).reserveRatio;
+
+    // 10_000 wei sells on an 18-decimal reserve produce non-zero amountOut and exitContribution = 1_000 wei;
+    // ratio must never step down (and must not artificially step up per dust sell either).
+    for (uint256 i = 0; i < 200; i++) {
+      vm.prank(brokerAddress);
+      bancorExchangeProvider.swapIn(exchangeId, address(token), address(reserveToken), 10_000);
+    }
+
+    uint32 ratioAfter = bancorExchangeProvider.getPoolExchange(exchangeId).reserveRatio;
+    assertGe(ratioAfter, ratioBefore);
+    assertEq(ratioAfter, ratioBefore);
+  }
+
+  function test_swapIn_whenExitContributionWouldPushRatioAboveMaxWeight_shouldCapAtMaxWeight() public {
+    BancorExchangeProvider bancorExchangeProvider = initializeBancorExchangeProvider();
+    IBancorExchangeProvider.PoolExchange memory pool = IBancorExchangeProvider.PoolExchange({
+      reserveAsset: address(reserveToken),
+      tokenAddress: address(token),
+      tokenSupply: 300_000 * 1e18,
+      reserveBalance: 60_000 * 1e18,
+      reserveRatio: 99_500_000, // 99.5%
+      exitContribution: 10_000_000 // 10%
+    });
+    bytes32 exchangeId = bancorExchangeProvider.createExchange(pool);
+
+    vm.prank(brokerAddress);
+    bancorExchangeProvider.swapIn(exchangeId, address(token), address(reserveToken), 100_000 * 1e18);
+
+    uint32 ratioAfter = bancorExchangeProvider.getPoolExchange(exchangeId).reserveRatio;
+    assertEq(ratioAfter, bancorExchangeProvider.MAX_WEIGHT());
+
+    // Subsequent swap must not revert with ERR_INVALID_RESERVE_WEIGHT
+    vm.prank(brokerAddress);
+    uint256 out = bancorExchangeProvider.swapIn(exchangeId, address(token), address(reserveToken), 1e18);
+    assertGt(out, 0);
+  }
 }
 
 contract BancorExchangeProviderTest_swapOut is BancorExchangeProviderTest {
@@ -2155,5 +2220,13 @@ contract BancorExchangeProviderTest_swapOut is BancorExchangeProviderTest {
     );
 
     assertEq(amountIn6Decimals, amountIn18Decimals / 1e12);
+  }
+
+  function test_swapOut_whenAmountOutIsZero_shouldRevert() public {
+    BancorExchangeProvider bancorExchangeProvider = initializeBancorExchangeProvider();
+    bytes32 exchangeId = bancorExchangeProvider.createExchange(poolExchange1);
+    vm.prank(brokerAddress);
+    vm.expectRevert("amountOut must be greater than 0");
+    bancorExchangeProvider.swapOut(exchangeId, address(reserveToken), address(token), 0);
   }
 }

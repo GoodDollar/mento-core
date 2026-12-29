@@ -7,6 +7,7 @@ import { IERC20 } from "contracts/interfaces/IERC20.sol";
 import { IReserve } from "contracts/interfaces/IReserve.sol";
 
 import { OwnableUpgradeable } from "openzeppelin-contracts-upgradeable/contracts/access/OwnableUpgradeable.sol";
+import { Math } from "openzeppelin-contracts-next/contracts/utils/math/Math.sol";
 
 import { BancorFormula } from "contracts/goodDollar/BancorFormula.sol";
 import { UD60x18, unwrap, wrap } from "prb/math/UD60x18.sol";
@@ -218,6 +219,7 @@ contract BancorExchangeProvider is IExchangeProvider, IBancorExchangeProvider, B
     address tokenOut,
     uint256 amountIn
   ) public virtual onlyBroker returns (uint256 amountOut) {
+    require(amountIn > 0, "amountIn must be greater than 0");
     PoolExchange memory exchange = getPoolExchange(exchangeId);
     uint256 scaledAmountIn = amountIn * tokenPrecisionMultipliers[tokenIn];
     uint256 exitContribution = 0;
@@ -230,13 +232,14 @@ contract BancorExchangeProvider is IExchangeProvider, IBancorExchangeProvider, B
     }
 
     uint256 scaledAmountOut = _getScaledAmountOut(exchange, tokenIn, tokenOut, scaledAmountIn);
+    amountOut = scaledAmountOut / tokenPrecisionMultipliers[tokenOut];
+    require(amountOut > 0, "amountOut must be greater than 0");
 
     executeSwap(exchangeId, tokenIn, scaledAmountIn, scaledAmountOut);
     if (exitContribution > 0) {
       _accountExitContribution(exchangeId, exitContribution);
     }
 
-    amountOut = scaledAmountOut / tokenPrecisionMultipliers[tokenOut];
     return amountOut;
   }
 
@@ -247,6 +250,7 @@ contract BancorExchangeProvider is IExchangeProvider, IBancorExchangeProvider, B
     address tokenOut,
     uint256 amountOut
   ) public virtual onlyBroker returns (uint256 amountIn) {
+    require(amountOut > 0, "amountOut must be greater than 0");
     PoolExchange memory exchange = getPoolExchange(exchangeId);
     uint256 scaledAmountOut = amountOut * tokenPrecisionMultipliers[tokenOut];
     uint256 scaledAmountIn = _getScaledAmountIn(exchange, tokenIn, tokenOut, scaledAmountOut);
@@ -264,12 +268,14 @@ contract BancorExchangeProvider is IExchangeProvider, IBancorExchangeProvider, B
       exitContribution = scaledAmountInWithExitContribution - scaledAmountIn;
     }
 
+    amountIn = divAndRoundUp(scaledAmountInWithExitContribution, tokenPrecisionMultipliers[tokenIn]);
+    require(amountIn > 0, "amountIn must be greater than 0");
+
     executeSwap(exchangeId, tokenIn, scaledAmountIn, scaledAmountOut);
     if (exitContribution > 0) {
       _accountExitContribution(exchangeId, exitContribution);
     }
 
-    amountIn = divAndRoundUp(scaledAmountInWithExitContribution, tokenPrecisionMultipliers[tokenIn]);
     return amountIn;
   }
 
@@ -379,12 +385,14 @@ contract BancorExchangeProvider is IExchangeProvider, IBancorExchangeProvider, B
    */
   function _accountExitContribution(bytes32 exchangeId, uint256 exitContribution) internal {
     PoolExchange memory exchange = getPoolExchange(exchangeId);
-    uint256 scaledReserveRatio = uint256(exchange.reserveRatio) * 1e10;
-    UD60x18 nominator = wrap(exchange.tokenSupply).mul(wrap(scaledReserveRatio));
-    UD60x18 denominator = wrap(exchange.tokenSupply - exitContribution);
-    UD60x18 newRatioScaled = nominator.div(denominator);
-
-    uint256 newRatio = unwrap(newRatioScaled) / 1e10;
+    uint256 newRatio = Math.mulDiv(
+      exchange.tokenSupply,
+      exchange.reserveRatio,
+      exchange.tokenSupply - exitContribution
+    );
+    if (newRatio > MAX_WEIGHT) {
+      newRatio = MAX_WEIGHT;
+    }
 
     exchanges[exchangeId].reserveRatio = uint32(newRatio);
     exchanges[exchangeId].tokenSupply -= exitContribution;

@@ -272,11 +272,11 @@ contract GoodDollarBaseForkTest is BaseForkTest {
     address tokenAddress
   ) public view returns (ITradingLimits.State memory state) {
     ITradingLimits.Config memory config = getTradingLimitsConfig(tokenAddress);
+    ITradingLimits.SubflowState memory subflow;
     // Netflow might be outdated because of a skip(...) call.
-    // By doing an update(-1) and then update(1 ) we refresh the state without changing the state.
-    // The reason we can't just update(0) is that 0 would be cast to -1 in the update function.
-    state = tradingLimits.update(getTradingLimitsState(tokenAddress), config, -2, 1);
-    state = tradingLimits.update(state, config, 1, 0);
+    // By doing an update(-1) and then update(1) we refresh the state without changing netflow.
+    (state, subflow) = tradingLimits.update(getTradingLimitsState(tokenAddress), subflow, config, -1, 0);
+    (state, ) = tradingLimits.update(state, subflow, config, 1, 0);
   }
 
   function maxOutflow(address tokenAddress) internal view returns (int48) {

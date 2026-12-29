@@ -94,11 +94,11 @@ library TradingLimitHelpers {
     address asset
   ) public view returns (ITradingLimits.State memory state) {
     ITradingLimits.Config memory config = tradingLimitsConfig(ctx, asset);
+    ITradingLimits.SubflowState memory subflow;
     // Netflow might be outdated because of a skip(...) call.
-    // By doing an update(-1) and then update(1 ) we refresh the state without changing the state.
-    // The reason we can't just update(0) is that 0 would be cast to -1 in the update function.
-    state = ctx.tradingLimits().update(tradingLimitsState(ctx, asset), config, -1, 1);
-    state = ctx.tradingLimits().update(state, config, 1, 0);
+    // By doing an update(-1) and then update(1) we refresh the state without changing netflow.
+    (state, subflow) = ctx.tradingLimits().update(tradingLimitsState(ctx, asset), subflow, config, -1, 0);
+    (state, ) = ctx.tradingLimits().update(state, subflow, config, 1, 0);
   }
 
   function isLimitEnabled(ITradingLimits.Config memory config, uint8 limit) internal pure returns (bool) {

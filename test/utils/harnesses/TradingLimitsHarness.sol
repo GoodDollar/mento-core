@@ -14,23 +14,29 @@ contract TradingLimitsHarness is ITradingLimitsHarness {
     return config.validate();
   }
 
-  function verify(ITradingLimits.State memory state, ITradingLimits.Config memory config) public pure {
-    return state.verify(config);
+  function verify(
+    ITradingLimits.State memory state,
+    ITradingLimits.SubflowState memory subflow,
+    ITradingLimits.Config memory config
+  ) public pure {
+    return state.verify(subflow, config);
   }
 
   function reset(
     ITradingLimits.State memory state,
+    ITradingLimits.SubflowState memory subflow,
     ITradingLimits.Config memory config
-  ) public pure returns (ITradingLimits.State memory) {
-    return state.reset(config);
+  ) public pure returns (ITradingLimits.State memory, ITradingLimits.SubflowState memory) {
+    return state.reset(subflow, config);
   }
 
   function update(
     ITradingLimits.State memory state,
+    ITradingLimits.SubflowState memory subflow,
     ITradingLimits.Config memory config,
     int256 netflow,
     uint8 decimals
-  ) public view returns (ITradingLimits.State memory) {
-    return state.update(config, netflow, decimals);
+  ) public view returns (ITradingLimits.State memory, ITradingLimits.SubflowState memory) {
+    return state.update(subflow, config, netflow, decimals);
   }
 }

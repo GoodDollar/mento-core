@@ -49,6 +49,7 @@ contract Broker is IBroker, IBrokerAdmin, Initializable, Ownable, ReentrancyGuar
   uint256 private constant MAX_INT256 = uint256(type(int256).max);
 
   mapping(address => address) public exchangeReserve;
+  mapping(bytes32 => ITradingLimits.SubflowState) public tradingLimitsSubflow;
   /* ==================== Constructor ==================== */
 
   /**
@@ -200,7 +201,10 @@ contract Broker is IBroker, IBrokerAdmin, Initializable, Ownable, ReentrancyGuar
 
     bytes32 limitId = exchangeId ^ bytes32(uint256(uint160(token)));
     tradingLimitsConfig[limitId] = config;
-    tradingLimitsState[limitId] = tradingLimitsState[limitId].reset(config);
+    (tradingLimitsState[limitId], tradingLimitsSubflow[limitId]) = tradingLimitsState[limitId].reset(
+      tradingLimitsSubflow[limitId],
+      config
+    );
     emit TradingLimitConfigured(exchangeId, token, config);
   }
 
@@ -283,9 +287,16 @@ contract Broker is IBroker, IBrokerAdmin, Initializable, Ownable, ReentrancyGuar
     ITradingLimits.Config memory tradingLimitConfig = tradingLimitsConfig[tradingLimitId];
     if (tradingLimitConfig.flags > 0) {
       ITradingLimits.State memory tradingLimitState = tradingLimitsState[tradingLimitId];
-      tradingLimitState = tradingLimitState.update(tradingLimitConfig, deltaFlow, IERC20Metadata(token).decimals());
-      tradingLimitState.verify(tradingLimitConfig);
+      ITradingLimits.SubflowState memory tradingLimitSubflow = tradingLimitsSubflow[tradingLimitId];
+      (tradingLimitState, tradingLimitSubflow) = tradingLimitState.update(
+        tradingLimitSubflow,
+        tradingLimitConfig,
+        deltaFlow,
+        IERC20Metadata(token).decimals()
+      );
+      tradingLimitState.verify(tradingLimitSubflow, tradingLimitConfig);
       tradingLimitsState[tradingLimitId] = tradingLimitState;
+      tradingLimitsSubflow[tradingLimitId] = tradingLimitSubflow;
     }
   }
 
