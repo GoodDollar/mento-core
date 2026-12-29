@@ -3,6 +3,7 @@ pragma solidity ^0.8;
 
 import { FixidityLib } from "celo/contracts/common/FixidityLib.sol";
 
+import { IERC20Metadata } from "openzeppelin-contracts-next/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import { ITradingLimits } from "contracts/interfaces/ITradingLimits.sol";
 import { Broker } from "contracts/swap/Broker.sol";
 
@@ -89,16 +90,39 @@ library TradingLimitHelpers {
     return limitState;
   }
 
+  function tradingLimitsSubflow(
+    ExchangeForkTest ctx,
+    address asset
+  ) public view returns (ITradingLimits.SubflowState memory limitSubflow) {
+    bytes32 assetBytes32 = bytes32(uint256(uint160(asset)));
+    bytes32 limitId = ctx.exchangeId() ^ assetBytes32;
+    (limitSubflow.subflow0, limitSubflow.subflow1, limitSubflow.subflowGlobal) = Broker(address(ctx.broker()))
+      .tradingLimitsSubflow(limitId);
+  }
+
+  function refreshedTradingLimits(
+    ExchangeForkTest ctx,
+    address asset
+  ) public view returns (ITradingLimits.State memory state, ITradingLimits.SubflowState memory subflow) {
+    ITradingLimits.Config memory config = tradingLimitsConfig(ctx, asset);
+    uint8 decimals = IERC20Metadata(asset).decimals();
+    // Netflow might be outdated because of a skip(...) call.
+    // By doing an update(-1) and then update(1) we refresh the state without changing netflow or subflow.
+    (state, subflow) = ctx.tradingLimits().update(
+      tradingLimitsState(ctx, asset),
+      tradingLimitsSubflow(ctx, asset),
+      config,
+      -1,
+      decimals
+    );
+    (state, subflow) = ctx.tradingLimits().update(state, subflow, config, 1, decimals);
+  }
+
   function refreshedTradingLimitsState(
     ExchangeForkTest ctx,
     address asset
   ) public view returns (ITradingLimits.State memory state) {
-    ITradingLimits.Config memory config = tradingLimitsConfig(ctx, asset);
-    // Netflow might be outdated because of a skip(...) call.
-    // By doing an update(-1) and then update(1 ) we refresh the state without changing the state.
-    // The reason we can't just update(0) is that 0 would be cast to -1 in the update function.
-    state = ctx.tradingLimits().update(tradingLimitsState(ctx, asset), config, -1, 1);
-    state = ctx.tradingLimits().update(state, config, 1, 0);
+    (state, ) = refreshedTradingLimits(ctx, asset);
   }
 
   function isLimitEnabled(ITradingLimits.Config memory config, uint8 limit) internal pure returns (bool) {
@@ -208,11 +232,20 @@ library TradingLimitHelpers {
 
   function maxOutflow(ExchangeForkTest ctx, address to) internal view returns (int48) {
     ITradingLimits.Config memory limitConfig = tradingLimitsConfig(ctx, to);
-    ITradingLimits.State memory limitState = refreshedTradingLimitsState(ctx, to);
-    int48 maxOutflowL0 = getLimit0FromNetflow0(limitState, limitConfig) + limitState.netflow0;
-    int48 maxOutflowL1 = getLimit1FromNetflow1(limitState, limitConfig) + limitState.netflow1;
+    (ITradingLimits.State memory limitState, ITradingLimits.SubflowState memory limitSubflow) = refreshedTradingLimits(
+      ctx,
+      to
+    );
+    int48 maxOutflowL0 = getLimit0FromNetflow0(limitState, limitConfig) +
+      limitState.netflow0 -
+      (limitSubflow.subflow0 < 0 ? int48(1) : int48(0));
+    int48 maxOutflowL1 = getLimit1FromNetflow1(limitState, limitConfig) +
+      limitState.netflow1 -
+      (limitSubflow.subflow1 < 0 ? int48(1) : int48(0));
 
-    int48 maxOutflowLG = limitConfig.limitGlobal + limitState.netflowGlobal;
+    int48 maxOutflowLG = limitConfig.limitGlobal +
+      limitState.netflowGlobal -
+      (limitSubflow.subflowGlobal < 0 ? int48(1) : int48(0));
 
     if (limitConfig.flags == L0 | L1 | LG) {
       return min(maxOutflowL0, maxOutflowL1, maxOutflowLG);

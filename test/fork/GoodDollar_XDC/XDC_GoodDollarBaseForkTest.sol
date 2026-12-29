@@ -14,6 +14,8 @@ import { IGoodDollar } from "contracts/goodDollar/interfaces/IGoodProtocol.sol";
 import { IReserve } from "contracts/interfaces/IReserve.sol";
 import { IStableTokenV2 } from "contracts/interfaces/IStableTokenV2.sol";
 import { ITradingLimits } from "contracts/interfaces/ITradingLimits.sol";
+// solhint-disable-next-line max-line-length
+import { ITransparentUpgradeableProxy } from "openzeppelin-contracts-next/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
 
 // Contracts
 import { BaseForkTest } from "../BaseForkTest.sol";
@@ -79,6 +81,8 @@ contract XDC_GoodDollarBaseForkTest is BaseForkTest {
     goodDollarReserve = IReserve(RESERVE_ADDRESS);
     broker = Broker(BROKER_ADDRESS);
 
+    _upgradeProxies();
+
     // Addresses
     // ownerAddress = makeAddr("owner");
 
@@ -88,6 +92,25 @@ contract XDC_GoodDollarBaseForkTest is BaseForkTest {
     configureTokens();
     configureExpansionController();
     configureTradingLimits();
+  }
+
+  function _upgradeProxies() internal {
+    bytes32 eip1967AdminSlot = 0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103;
+    GoodDollarExchangeProvider newExchangeProviderImpl = new GoodDollarExchangeProvider(true);
+    GoodDollarExpansionController newExpansionControllerImpl = new GoodDollarExpansionController(true);
+    Broker newBrokerImpl = new Broker(false);
+
+    address epAdmin = address(uint160(uint256(vm.load(EXCHANGEPROVIDER_ADDRESS, eip1967AdminSlot))));
+    vm.prank(epAdmin);
+    ITransparentUpgradeableProxy(EXCHANGEPROVIDER_ADDRESS).upgradeTo(address(newExchangeProviderImpl));
+
+    address ecAdmin = address(uint160(uint256(vm.load(EXPANSIONCONTROLLER_ADDRESS, eip1967AdminSlot))));
+    vm.prank(ecAdmin);
+    ITransparentUpgradeableProxy(EXPANSIONCONTROLLER_ADDRESS).upgradeTo(address(newExpansionControllerImpl));
+
+    address brokerAdmin = address(uint160(uint256(vm.load(BROKER_ADDRESS, eip1967AdminSlot))));
+    vm.prank(brokerAdmin);
+    ITransparentUpgradeableProxy(BROKER_ADDRESS).upgradeTo(address(newBrokerImpl));
   }
 
   function configureReserve() public {
@@ -238,23 +261,48 @@ contract XDC_GoodDollarBaseForkTest is BaseForkTest {
     return _state;
   }
 
+  function getTradingLimitsSubflow(
+    address tokenAddress
+  ) public view returns (ITradingLimits.SubflowState memory subflow) {
+    bytes32 limitId = getTradingLimitId(tokenAddress);
+    (subflow.subflow0, subflow.subflow1, subflow.subflowGlobal) = Broker(address(broker)).tradingLimitsSubflow(limitId);
+  }
+
+  function getRefreshedTradingLimits(
+    address tokenAddress
+  ) public view returns (ITradingLimits.State memory state, ITradingLimits.SubflowState memory subflow) {
+    ITradingLimits.Config memory config = getTradingLimitsConfig(tokenAddress);
+    uint8 decimals = IERC20(tokenAddress).decimals();
+    // Netflow might be outdated because of a skip(...) call.
+    // By doing an update(-1) and then update(1) we refresh the state without changing netflow or subflow.
+    (state, subflow) = tradingLimits.update(
+      getTradingLimitsState(tokenAddress),
+      getTradingLimitsSubflow(tokenAddress),
+      config,
+      -1,
+      decimals
+    );
+    (state, subflow) = tradingLimits.update(state, subflow, config, 1, decimals);
+  }
+
   function getRefreshedTradingLimitsState(
     address tokenAddress
   ) public view returns (ITradingLimits.State memory state) {
-    ITradingLimits.Config memory config = getTradingLimitsConfig(tokenAddress);
-    // Netflow might be outdated because of a skip(...) call.
-    // By doing an update(-1) and then update(1 ) we refresh the state without changing the state.
-    // The reason we can't just update(0) is that 0 would be cast to -1 in the update function.
-    state = tradingLimits.update(getTradingLimitsState(tokenAddress), config, -2, 1);
-    state = tradingLimits.update(state, config, 1, 0);
+    (state, ) = getRefreshedTradingLimits(tokenAddress);
   }
 
   function maxOutflow(address tokenAddress) internal view returns (int48) {
     ITradingLimits.Config memory config = getTradingLimitsConfig(tokenAddress);
-    ITradingLimits.State memory state = getRefreshedTradingLimitsState(tokenAddress);
-    int48 maxOutflowL0 = state.getLimit0FromNetflow0(config) + state.netflow0;
-    int48 maxOutflowL1 = state.getLimit1FromNetflow1(config) + state.netflow1;
-    int48 maxOutflowLG = config.limitGlobal + state.netflowGlobal;
+    (ITradingLimits.State memory state, ITradingLimits.SubflowState memory subflow) = getRefreshedTradingLimits(
+      tokenAddress
+    );
+    int48 maxOutflowL0 = state.getLimit0FromNetflow0(config) +
+      state.netflow0 -
+      (subflow.subflow0 < 0 ? int48(1) : int48(0));
+    int48 maxOutflowL1 = state.getLimit1FromNetflow1(config) +
+      state.netflow1 -
+      (subflow.subflow1 < 0 ? int48(1) : int48(0));
+    int48 maxOutflowLG = config.limitGlobal + state.netflowGlobal - (subflow.subflowGlobal < 0 ? int48(1) : int48(0));
 
     if (config.flags == L0 | L1 | LG) {
       return min(maxOutflowL0, maxOutflowL1, maxOutflowLG);

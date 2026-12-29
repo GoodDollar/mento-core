@@ -19,6 +19,20 @@ interface ITradingLimits {
   }
 
   /**
+   * @dev The SubflowState struct stores exact sub-unit token remainders for each trading limit window.
+   *      Each field stays strictly within (-10^decimals, +10^decimals) for decimals <= 18
+   *      (10^18 < 2^63 - 1 = type(int64).max), packing all three fields into one storage slot.
+   * @param subflow0 The current sub-unit remainder for limit0.
+   * @param subflow1 The current sub-unit remainder for limit1.
+   * @param subflowGlobal The current sub-unit remainder for limitGlobal.
+   */
+  struct SubflowState {
+    int64 subflow0;
+    int64 subflow1;
+    int64 subflowGlobal;
+  }
+
+  /**
    * @dev The Config struct contains the configuration of trading limits.
    * @param timestep0 The time window in seconds for limit0.
    * @param timestep1 The time window in seconds for limit1.

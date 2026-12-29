@@ -15,6 +15,7 @@ contract TradingLimitsTest is Test {
   uint8 private constant LG = 4; // 0b100
 
   ITradingLimits.State private state;
+  ITradingLimits.SubflowState private subflow;
   TradingLimitsHarness private harness;
 
   function configEmpty() internal pure returns (ITradingLimits.Config memory config) {}
@@ -188,7 +189,7 @@ contract TradingLimitsTest is Test {
   function test_reset_clearsCheckpoints() public {
     state.lastUpdated0 = 123412412;
     state.lastUpdated1 = 123124412;
-    state = harness.reset(state, configL0(500, 1000, 1000));
+    (state, subflow) = harness.reset(state, subflow, configL0(500, 1000, 1000));
 
     assertEq(uint256(state.lastUpdated0), 0);
     assertEq(uint256(state.lastUpdated1), 0);
@@ -197,7 +198,7 @@ contract TradingLimitsTest is Test {
   function test_reset_resetsNetflowsOnDisabled() public {
     state.netflow1 = 12312;
     state.netflowGlobal = 12312;
-    state = harness.reset(state, configL0(500, 1000, 1000));
+    (state, subflow) = harness.reset(state, subflow, configL0(500, 1000, 1000));
 
     assertEq(state.netflow1, 0);
     assertEq(state.netflowGlobal, 0);
@@ -207,7 +208,7 @@ contract TradingLimitsTest is Test {
     state.netflow0 = 12312;
     state.netflow1 = 12312;
     state.netflowGlobal = 12312;
-    state = harness.reset(state, configL0LG(500, 1000, 1000, 100000));
+    (state, subflow) = harness.reset(state, subflow, configL0LG(500, 1000, 1000, 100000));
 
     assertEq(state.netflow0, 12312);
     assertEq(state.netflow1, 0);
@@ -218,143 +219,254 @@ contract TradingLimitsTest is Test {
 
   function test_verify_withNothingOn() public view {
     ITradingLimits.Config memory config;
-    harness.verify(state, config);
+    harness.verify(state, subflow, config);
   }
 
   function test_verify_withL0_butNotMet() public {
     state.netflow0 = 500;
-    harness.verify(state, configL0(500, 1230, 1230));
+    harness.verify(state, subflow, configL0(500, 1230, 1230));
   }
 
   function test_verify_withL0_andMetPositively() public {
     state.netflow0 = 1231;
     vm.expectRevert(bytes("L0In Exceeded"));
-    harness.verify(state, configL0(500, 1230, 2000));
+    harness.verify(state, subflow, configL0(500, 1230, 2000));
   }
 
   function test_verify_withL0_andMetNegatively() public {
     state.netflow0 = -1231;
     vm.expectRevert(bytes("L0Out Exceeded"));
-    harness.verify(state, configL0(500, 2000, 1230));
+    harness.verify(state, subflow, configL0(500, 2000, 1230));
   }
 
   function test_verify_withL0L1_butNoneMet() public {
     state.netflow1 = 500;
-    harness.verify(state, configL0L1(50, 100, 100, 500, 500, 1230));
+    harness.verify(state, subflow, configL0L1(50, 100, 100, 500, 500, 1230));
   }
 
   function test_verify_withL0L1_andL1MetPositively() public {
     state.netflow1 = 1231;
     vm.expectRevert(bytes("L1In Exceeded"));
-    harness.verify(state, configL0L1(50, 100, 100, 500, 1230, 2000));
+    harness.verify(state, subflow, configL0L1(50, 100, 100, 500, 1230, 2000));
   }
 
   function test_verify_withL0L1_andL1MetNegatively() public {
     state.netflow1 = -1231;
     vm.expectRevert(bytes("L1Out Exceeded"));
-    harness.verify(state, configL0L1(50, 100, 100, 500, 2000, 1230));
+    harness.verify(state, subflow, configL0L1(50, 100, 100, 500, 2000, 1230));
   }
 
   function test_verify_withLG_butNoneMet() public {
     state.netflowGlobal = 500;
-    harness.verify(state, configLG(1230));
+    harness.verify(state, subflow, configLG(1230));
   }
 
   function test_verify_withLG_andMetPositively() public {
     state.netflowGlobal = 1231;
     vm.expectRevert(bytes("LG Exceeded"));
-    harness.verify(state, configLG(1230));
+    harness.verify(state, subflow, configLG(1230));
   }
 
   function test_verify_withLG_andMetNegatively() public {
     state.netflowGlobal = -1231;
     vm.expectRevert(bytes("LG Exceeded"));
-    harness.verify(state, configLG(1230));
+    harness.verify(state, subflow, configLG(1230));
   }
 
   /* ==================== State#update ==================== */
 
   function test_update_withNoLimit_doesNotUpdate() public {
-    state = harness.update(state, configEmpty(), 100 * 1e18, 18);
+    (state, subflow) = harness.update(state, subflow, configEmpty(), 100 * 1e18, 18);
     assertEq(state.netflow0, 0);
     assertEq(state.netflow1, 0);
     assertEq(state.netflowGlobal, 0);
   }
 
   function test_update_withZeroDeltaFlow_doesNotUpdate() public {
-    state = harness.update(state, configL0L1LG(300, 1000, 1000, 1 days, 10000, 10000, 1000000), 0, 18);
+    (state, subflow) = harness.update(
+      state,
+      subflow,
+      configL0L1LG(300, 1000, 1000, 1 days, 10000, 10000, 1000000),
+      0,
+      18
+    );
     assertEq(state.netflow0, 0);
     assertEq(state.netflow1, 0);
     assertEq(state.netflowGlobal, 0);
   }
 
   function test_update_withL0_updatesActive() public {
-    state = harness.update(state, configL0(500, 1000, 1000), 100 * 1e18, 18);
+    (state, subflow) = harness.update(state, subflow, configL0(500, 1000, 1000), 100 * 1e18, 18);
     assertEq(state.netflow0, 100);
     assertEq(state.netflowGlobal, 0);
   }
 
   function test_update_withL0L1_updatesActive() public {
-    state = harness.update(state, configL0L1(500, 1000, 1000, 5000, 500000, 500000), 100 * 1e18, 18);
+    (state, subflow) = harness.update(
+      state,
+      subflow,
+      configL0L1(500, 1000, 1000, 5000, 500000, 500000),
+      100 * 1e18,
+      18
+    );
     assertEq(state.netflow0, 100);
     assertEq(state.netflow1, 100);
     assertEq(state.netflowGlobal, 0);
   }
 
   function test_update_withL0LG_updatesActive() public {
-    state = harness.update(state, configL0LG(500, 1000, 1000, 500000), 100 * 1e18, 18);
+    (state, subflow) = harness.update(state, subflow, configL0LG(500, 1000, 1000, 500000), 100 * 1e18, 18);
     assertEq(state.netflow0, 100);
     assertEq(state.netflow1, 0);
     assertEq(state.netflowGlobal, 100);
   }
 
   function test_update_withLG_updatesActive() public {
-    state = harness.update(state, configLG(500000), 100 * 1e18, 18);
+    (state, subflow) = harness.update(state, subflow, configLG(500000), 100 * 1e18, 18);
     assertEq(state.netflow0, 0);
     assertEq(state.netflow1, 0);
     assertEq(state.netflowGlobal, 100);
   }
 
-  function test_update_withPositiveSubUnitAmounts_updatesAs1() public {
-    state = harness.update(state, configLG(500000), 1e6, 18);
-    assertEq(state.netflowGlobal, 1);
+  function test_update_withPositiveSubUnitAmounts_tracksExactSubflow() public {
+    (state, subflow) = harness.update(state, subflow, configLG(500000), 1e6, 18);
+    assertEq(state.netflowGlobal, 0);
+    assertEq(subflow.subflowGlobal, 1e6);
   }
 
-  function test_update_withNegativeSubUnitAmounts_updatesAsMinus1() public {
-    state = harness.update(state, configLG(500000), -1e6, 18);
-    assertEq(state.netflowGlobal, -1);
+  function test_update_withNegativeSubUnitAmounts_tracksExactSubflow() public {
+    (state, subflow) = harness.update(state, subflow, configLG(500000), -1e6, 18);
+    assertEq(state.netflowGlobal, 0);
+    assertEq(subflow.subflowGlobal, -1e6);
   }
 
   function test_update_withTooLargeAmount_reverts() public {
     vm.expectRevert(bytes("dFlow too large"));
-    state = harness.update(state, configLG(500000), 3 * 10e32, 18);
+    (state, subflow) = harness.update(state, subflow, configLG(500000), 3 * 10e32, 18);
   }
 
   function test_update_withTooSmallAmount_reverts() public {
     int256 tooSmall = (type(int48).min - int256(1)) * 1e18;
     vm.expectRevert(bytes("dFlow too small"));
-    state = harness.update(state, configLG(500000), tooSmall, 18);
+    (state, subflow) = harness.update(state, subflow, configLG(500000), tooSmall, 18);
   }
 
   function test_update_withOverflowOnAdd_reverts() public {
     ITradingLimits.Config memory config = configLG(int48(uint48(2 ** 47)));
     int256 maxFlow = int256(type(int48).max);
 
-    state = harness.update(state, config, (maxFlow - 1000) * 1e18, 18);
-    state = harness.update(state, config, 1000 * 1e18, 18);
+    (state, subflow) = harness.update(state, subflow, config, (maxFlow - 1000) * 1e18, 18);
+    (state, subflow) = harness.update(state, subflow, config, 1000 * 1e18, 18);
 
     vm.expectRevert(bytes("int48 addition overflow"));
-    state = harness.update(state, config, 1 * 1e18, 18);
+    (state, subflow) = harness.update(state, subflow, config, 1 * 1e18, 18);
   }
 
   function test_update_withUnderflowOnAdd_reverts() public {
     ITradingLimits.Config memory config = configLG(int48(uint48(2 ** 47)));
     int256 minFlow = int256(type(int48).min);
 
-    state = harness.update(state, config, (minFlow + 1000) * 1e18, 18);
-    state = harness.update(state, config, -1000 * 1e18, 18);
+    (state, subflow) = harness.update(state, subflow, config, (minFlow + 1000) * 1e18, 18);
+    (state, subflow) = harness.update(state, subflow, config, -1000 * 1e18, 18);
 
     vm.expectRevert(bytes("int48 addition overflow"));
-    state = harness.update(state, config, -1 * 1e18, 18);
+    (state, subflow) = harness.update(state, subflow, config, -1 * 1e18, 18);
+  }
+
+  /* ==================== Exact SubflowState ==================== */
+
+  function test_subflow_positiveSubUnitDoesNotInflateNetflow() public {
+    ITradingLimits.Config memory config = configL0L1LG(300, 1000, 1000, 1 days, 10000, 10000, 100000);
+
+    for (uint256 i = 0; i < 1000; i++) {
+      (state, subflow) = harness.update(state, subflow, config, 1, 6);
+    }
+
+    assertEq(state.netflow0, 0);
+    assertEq(state.netflow1, 0);
+    assertEq(state.netflowGlobal, 0);
+    assertEq(subflow.subflow0, 1000);
+    assertEq(subflow.subflow1, 1000);
+    assertEq(subflow.subflowGlobal, 1000);
+
+    (state, subflow) = harness.update(state, subflow, config, 999_000, 6);
+    assertEq(state.netflow0, 1);
+    assertEq(subflow.subflow0, 0);
+  }
+
+  function test_subflow_negativeSubUnitDoesNotBurnWholeUnits() public {
+    ITradingLimits.Config memory config = configL0(300, 1000, 1000);
+
+    for (uint256 i = 0; i < 1000; i++) {
+      (state, subflow) = harness.update(state, subflow, config, -1, 6);
+    }
+
+    assertEq(state.netflow0, 0);
+    assertEq(subflow.subflow0, -1000);
+    harness.verify(state, subflow, config);
+  }
+
+  function test_subflow_enforcesExactOutflowAndInflowBoundaries() public {
+    ITradingLimits.Config memory config = configL0(300, 10, 10);
+
+    // Five outflows of 1.999999 USDC = 9.999995 USDC (must not truncate to 5 USDC)
+    for (uint256 i = 0; i < 5; i++) {
+      (state, subflow) = harness.update(state, subflow, config, -1_999_999, 6);
+    }
+    assertEq(state.netflow0, -9);
+    assertEq(subflow.subflow0, -999_995);
+    harness.verify(state, subflow, config);
+
+    // Reaching exact -10.000000 USDC is allowed
+    (state, subflow) = harness.update(state, subflow, config, -5, 6);
+    assertEq(state.netflow0, -10);
+    assertEq(subflow.subflow0, 0);
+    harness.verify(state, subflow, config);
+
+    // 1 raw unit past -10.000000 USDC must revert
+    (state, subflow) = harness.update(state, subflow, config, -1, 6);
+    assertEq(state.netflow0, -10);
+    assertEq(subflow.subflow0, -1);
+    vm.expectRevert(bytes("L0Out Exceeded"));
+    harness.verify(state, subflow, config);
+
+    // Symmetric inflow boundary at +10.000001 USDC must revert
+    ITradingLimits.State memory inState;
+    ITradingLimits.SubflowState memory inSubflow;
+    (inState, inSubflow) = harness.update(inState, inSubflow, config, 10_000_000, 6);
+    harness.verify(inState, inSubflow, config);
+    (inState, inSubflow) = harness.update(inState, inSubflow, config, 1, 6);
+    vm.expectRevert(bytes("L0In Exceeded"));
+    harness.verify(inState, inSubflow, config);
+  }
+
+  function test_subflow_windowResetClearsSubflow() public {
+    ITradingLimits.Config memory config = configL0L1(300, 1000, 1000, 1 days, 10000, 10000);
+
+    (state, subflow) = harness.update(state, subflow, config, -500_000, 6);
+    assertEq(subflow.subflow0, -500_000);
+    assertEq(subflow.subflow1, -500_000);
+
+    skip(301);
+    (state, subflow) = harness.update(state, subflow, config, 100, 6);
+    assertEq(subflow.subflow0, 100);
+    assertEq(subflow.subflow1, -499_900);
+  }
+
+  function test_subflow_resetClearsDisabledLimitsAndPreservesEnabled() public {
+    subflow = ITradingLimits.SubflowState({ subflow0: 123, subflow1: 456, subflowGlobal: 789 });
+    state.netflow0 = 10;
+    state.netflow1 = 20;
+    state.netflowGlobal = 30;
+
+    (state, subflow) = harness.reset(state, subflow, configL0LG(300, 1000, 1000, 10000));
+    assertEq(subflow.subflow0, 123);
+    assertEq(subflow.subflow1, 0);
+    assertEq(subflow.subflowGlobal, 789);
+  }
+
+  function test_subflow_decimalsAbove18Reverts() public {
+    vm.expectRevert(bytes("decimals too large"));
+    harness.update(state, subflow, configLG(1000), 1, 19);
   }
 }

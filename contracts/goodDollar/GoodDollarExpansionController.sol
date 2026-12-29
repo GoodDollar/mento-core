@@ -83,6 +83,11 @@ contract GoodDollarExpansionController is IGoodDollarExpansionController, Ownabl
     _;
   }
 
+  modifier whenMintFromInterestEnabled() {
+    require(isMintFromInterestEnabled, "Mint from interest is disabled");
+    _;
+  }
+
   /* ======================================================== */
   /* ==================== View Functions ==================== */
   /* ======================================================== */
@@ -136,7 +141,16 @@ contract GoodDollarExpansionController is IGoodDollarExpansionController, Ownabl
   }
 
   /// @inheritdoc IGoodDollarExpansionController
-  function mintUBIFromInterest(bytes32 exchangeId, uint256 reserveInterest) external returns (uint256 amountMinted) {
+  function setMintFromInterestEnabled(bool enabled) external onlyAvatar {
+    isMintFromInterestEnabled = enabled;
+    emit MintFromInterestEnabledUpdated(enabled);
+  }
+
+  /// @inheritdoc IGoodDollarExpansionController
+  function mintUBIFromInterest(
+    bytes32 exchangeId,
+    uint256 reserveInterest
+  ) external whenMintFromInterestEnabled returns (uint256 amountMinted) {
     require(reserveInterest > 0, "Reserve interest must be greater than 0");
     IBancorExchangeProvider.PoolExchange memory exchange = IBancorExchangeProvider(address(goodDollarExchangeProvider))
       .getPoolExchange(exchangeId);
@@ -154,7 +168,9 @@ contract GoodDollarExpansionController is IGoodDollarExpansionController, Ownabl
   }
 
   /// @inheritdoc IGoodDollarExpansionController
-  function mintUBIFromReserveBalance(bytes32 exchangeId) external returns (uint256 amountMinted) {
+  function mintUBIFromReserveBalance(
+    bytes32 exchangeId
+  ) external whenMintFromInterestEnabled returns (uint256 amountMinted) {
     IBancorExchangeProvider.PoolExchange memory exchange = IBancorExchangeProvider(address(goodDollarExchangeProvider))
       .getPoolExchange(exchangeId);
 
@@ -258,6 +274,9 @@ contract GoodDollarExpansionController is IGoodDollarExpansionController, Ownabl
     uint256 stepReserveRatioScalar = EXPANSION_MAX_WEIGHT - config.expansionRate;
     return unwrap(powu(wrap(stepReserveRatioScalar), numberOfExpansions));
   }
+
+  // Feature flag controlling mintUBIFromInterest and mintUBIFromReserveBalance (defaults to false).
+  bool public isMintFromInterestEnabled;
 
   /**
    * @dev This empty reserved space is put in place to allow future versions to add new

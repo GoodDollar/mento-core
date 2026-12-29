@@ -7,17 +7,23 @@ import { ITradingLimits } from "contracts/interfaces/ITradingLimits.sol";
 interface ITradingLimitsHarness {
   function validate(ITradingLimits.Config calldata config) external view;
 
-  function verify(ITradingLimits.State calldata state, ITradingLimits.Config calldata config) external view;
+  function verify(
+    ITradingLimits.State calldata state,
+    ITradingLimits.SubflowState calldata subflow,
+    ITradingLimits.Config calldata config
+  ) external view;
 
   function reset(
     ITradingLimits.State calldata state,
+    ITradingLimits.SubflowState calldata subflow,
     ITradingLimits.Config calldata config
-  ) external view returns (ITradingLimits.State memory);
+  ) external view returns (ITradingLimits.State memory, ITradingLimits.SubflowState memory);
 
   function update(
     ITradingLimits.State calldata state,
+    ITradingLimits.SubflowState calldata subflow,
     ITradingLimits.Config calldata config,
     int256 netflow,
     uint8 decimals
-  ) external view returns (ITradingLimits.State memory);
+  ) external view returns (ITradingLimits.State memory, ITradingLimits.SubflowState memory);
 }

@@ -41,6 +41,9 @@ contract GoodDollarExpansionForkTest is GoodDollarBaseForkTest {
   }
 
   function test_mintFromInterest() public {
+    vm.prank(AVATAR_ADDRESS);
+    expansionController.setMintFromInterestEnabled(true);
+
     uint256 priceBefore = IBancorExchangeProvider(address(goodDollarExchangeProvider)).currentPrice(exchangeId);
     address reserveInterestCollector = makeAddr("reserveInterestCollector");
     uint256 reserveInterest = 1000 * 1e18;

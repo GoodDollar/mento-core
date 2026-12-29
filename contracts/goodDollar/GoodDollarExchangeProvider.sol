@@ -2,6 +2,7 @@
 pragma solidity 0.8.18;
 
 import { PausableUpgradeable } from "openzeppelin-contracts-upgradeable/contracts/security/PausableUpgradeable.sol";
+import { Math } from "openzeppelin-contracts-next/contracts/utils/math/Math.sol";
 
 import { IGoodDollarExchangeProvider } from "contracts/interfaces/IGoodDollarExchangeProvider.sol";
 import { IGoodDollarExpansionController } from "contracts/interfaces/IGoodDollarExpansionController.sol";
@@ -203,14 +204,9 @@ contract GoodDollarExchangeProvider is IGoodDollarExchangeProvider, BancorExchan
   ) external onlyExpansionController whenNotPaused {
     PoolExchange memory exchange = getPoolExchange(exchangeId);
 
-    uint256 scaledRatio = uint256(exchange.reserveRatio) * 1e10;
     uint256 scaledReward = reward * tokenPrecisionMultipliers[exchange.tokenAddress];
-
-    UD60x18 numerator = wrap(exchange.tokenSupply).mul(wrap(scaledRatio));
-    UD60x18 denominator = wrap(exchange.tokenSupply).add(wrap(scaledReward));
-    uint256 newScaledRatio = unwrap(numerator.div(denominator));
-
-    uint32 newRatioUint = uint32(newScaledRatio / 1e10);
+    uint256 newRatio = Math.mulDiv(exchange.tokenSupply, exchange.reserveRatio, exchange.tokenSupply + scaledReward);
+    uint32 newRatioUint = uint32(newRatio);
 
     require(newRatioUint > 0, "New ratio must be greater than 0");
 
