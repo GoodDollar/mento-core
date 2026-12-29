@@ -1908,27 +1908,21 @@ contract BancorExchangeProviderTest_swapIn is BancorExchangeProviderTest {
 
   function test_swapIn_whenTinyTokenSellsWith18DecimalReserve_shouldNeverDecreaseReserveRatio() public {
     BancorExchangeProvider bancorExchangeProvider = initializeBancorExchangeProvider();
-    IBancorExchangeProvider.PoolExchange memory pool = IBancorExchangeProvider.PoolExchange({
-      reserveAsset: address(reserveToken),
-      tokenAddress: address(token),
-      tokenSupply: 3_888_242_874 * 1e18,
-      reserveBalance: 183_837 * 1e18,
-      reserveRatio: 38_294_569,
-      exitContribution: 10_000_000
-    });
-    bytes32 exchangeId = bancorExchangeProvider.createExchange(pool);
-    uint32 ratioBefore = bancorExchangeProvider.getPoolExchange(exchangeId).reserveRatio;
+    // poolExchange1 has 18-decimal reserve, price ~1, and 1% exit contribution:
+    // selling 100-199 wei yields non-zero amountOut (passing the dust guard) with exitContribution == 1 wei,
+    // which directly exercises the exact remainder condition that caused the old UD60x18 formula to step down.
+    bytes32 exchangeId = bancorExchangeProvider.createExchange(poolExchange1);
+    uint32 initialRatio = bancorExchangeProvider.getPoolExchange(exchangeId).reserveRatio;
 
-    // 10_000 wei sells on an 18-decimal reserve produce non-zero amountOut and exitContribution = 1_000 wei;
-    // ratio must never step down (and must not artificially step up per dust sell either).
     for (uint256 i = 0; i < 200; i++) {
+      uint32 ratioBefore = bancorExchangeProvider.getPoolExchange(exchangeId).reserveRatio;
       vm.prank(brokerAddress);
-      bancorExchangeProvider.swapIn(exchangeId, address(token), address(reserveToken), 10_000);
+      bancorExchangeProvider.swapIn(exchangeId, address(token), address(reserveToken), 100 + (i % 100));
+      uint32 ratioAfter = bancorExchangeProvider.getPoolExchange(exchangeId).reserveRatio;
+      assertGe(ratioAfter, ratioBefore);
     }
 
-    uint32 ratioAfter = bancorExchangeProvider.getPoolExchange(exchangeId).reserveRatio;
-    assertGe(ratioAfter, ratioBefore);
-    assertEq(ratioAfter, ratioBefore);
+    assertEq(bancorExchangeProvider.getPoolExchange(exchangeId).reserveRatio, initialRatio);
   }
 
   function test_swapIn_whenExitContributionWouldPushRatioAboveMaxWeight_shouldCapAtMaxWeight() public {

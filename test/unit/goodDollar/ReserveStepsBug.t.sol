@@ -153,8 +153,9 @@ contract ReserveStepsBugTest is Test {
     assertEq(ratio(), r);
   }
 
-  /// 2. Small valid sales (yielding >= 1 raw USDC unit) never lower reserveRatio or inflate remaining holdings
-  function test_2_small_valid_sales_never_lower_ratio() public {
+  /// 2. Minimum valid sales on the 6-decimal pool keep reserveRatio monotonic and do not inflate remaining holdings
+  ///    (direct 1-wei exitContribution step-down regression is in BancorExchangeProvider.t.sol)
+  function test_2_small_valid_sales_preserve_monotonic_ratio() public {
     t.buy(20_000e6);
     uint256 minValidSell = broker.getAmountIn(address(provider), exchangeId, address(gd), address(usdc), 2);
     uint256 x = gd.balanceOf(address(t)) - (minValidSell * 200);
@@ -170,8 +171,8 @@ contract ReserveStepsBugTest is Test {
     assertLe(after_, plain);
   }
 
-  /// 3. Across 200 random ratio points between LOW and hi, small valid sales never decrease reserveRatio
-  function test_3_sample_points_ratio_never_decreases() public {
+  /// 3. Across 200 random ratio points between LOW and hi, minimum valid sales keep reserveRatio monotonic
+  function test_3_sample_points_valid_sales_preserve_ratio() public {
     t.buy(20_000e6);
     uint256 hi = ratio();
     uint256 s = vm.snapshotState();

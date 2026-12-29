@@ -19,6 +19,7 @@ import { IERC20 } from "contracts/interfaces/IERC20.sol";
 contract DeployGoodDollarImplementationsUpgrade is Script {
   // Deployment addresses to be populated
   GoodDollarExchangeProvider public exchangeProvider;
+  GoodDollarExpansionController public expansionController;
   Broker public broker;
 
   uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
@@ -35,12 +36,17 @@ contract DeployGoodDollarImplementationsUpgrade is Script {
       salt: keccak256(abi.encodePacked("ExchangeProviderImplV2", env))
     }(true);
 
+    expansionController = new GoodDollarExpansionController{
+      salt: keccak256(abi.encodePacked("ExpansionControllerImplV2", env))
+    }(true);
+
     broker = new Broker{ salt: keccak256(abi.encodePacked("MentoBrokerImplV2", env)) }(false);
     console.log("deployed broker");
     vm.stopBroadcast();
 
     // Log deployed addresses
     console.log("GoodDollarExchangeProvider deployed to:", address(exchangeProvider));
+    console.log("GoodDollarExpansionController deployed to:", address(expansionController));
     console.log("Broker deployed to:", address(broker));
   }
 }
