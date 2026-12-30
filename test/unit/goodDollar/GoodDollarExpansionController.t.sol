@@ -926,38 +926,51 @@ contract GoodDollarExpansionControllerIntegrationTest is GoodDollarExpansionCont
   function test_interestMint_cooldownEnforcedOncePerDay() public {
     bytes32 poolId = _create18DecimalPool(0.2 * 1e8, 0.1 * 1e8);
     IBancorExchangeProvider.PoolExchange memory poolBefore = _exchangeProvider.getPoolExchange(poolId);
-    uint256 interest = 10e18;
+    uint256 maxInterest = (poolBefore.reserveBalance * uint256(0.1 * 1e8)) / 1e8; // 100e18
 
     address depositor = makeAddr("Depositor");
-    deal(address(reserveToken), depositor, interest * 3);
+    deal(address(reserveToken), depositor, maxInterest * 3);
     vm.prank(depositor);
-    reserveToken.approve(address(_expansionController), interest * 3);
+    reserveToken.approve(address(_expansionController), maxInterest * 3);
 
-    // First mint succeeds even at initial timestamp < 1 days.
+    // 1. A 1-wei permissionless mint only consumes 1 wei of the rolling daily allowance.
     vm.prank(depositor);
-    _expansionController.mintUBIFromInterest(poolId, interest);
+    _expansionController.mintUBIFromInterest(poolId, 1);
     assertEq(_expansionController.lastInterestMint(poolId), block.timestamp);
+    assertEq(_expansionController.interestAllowanceUsed(poolId), 1);
 
-    // Second mint within 1 day reverts for both mintUBIFromInterest and mintUBIFromReserveBalance.
+    // Legitimate caller can still collect the remaining allowance immediately.
+    uint256 remaining = maxInterest - 1;
     vm.prank(depositor);
-    vm.expectRevert("Interest mint cooldown not elapsed");
-    _expansionController.mintUBIFromInterest(poolId, interest);
+    uint256 minted = _expansionController.mintUBIFromInterest(poolId, maxInterest);
+    assertGt(minted, 0);
+    assertEq(_expansionController.interestAllowanceUsed(poolId), maxInterest);
+    assertEq(reserveToken.balanceOf(depositor), maxInterest * 3 - 1 - remaining);
 
-    deal(address(reserveToken), reserveAddress, poolBefore.reserveBalance + interest * 2);
-    vm.expectRevert("Interest mint cooldown not elapsed");
-    _expansionController.mintUBIFromReserveBalance(poolId);
-
-    // Just before 1 day still reverts.
-    skip(1 days - 1);
+    // Once the full daily allowance is consumed, further calls in the same block mint 0.
     vm.prank(depositor);
-    vm.expectRevert("Interest mint cooldown not elapsed");
-    _expansionController.mintUBIFromInterest(poolId, interest);
+    assertEq(_expansionController.mintUBIFromInterest(poolId, 10e18), 0);
 
-    // At exactly 1 day, mint succeeds again.
-    skip(1);
+    IBancorExchangeProvider.PoolExchange memory poolAfter = _exchangeProvider.getPoolExchange(poolId);
+    deal(address(reserveToken), reserveAddress, poolAfter.reserveBalance + 10e18);
+    assertEq(_expansionController.mintUBIFromReserveBalance(poolId), 0);
+
+    // After half a day, 50% of the locked daily allowance has replenished.
+    skip(12 hours);
+    uint256 halfMax = maxInterest / 2;
+    uint256 depositorBeforeHalf = reserveToken.balanceOf(depositor);
     vm.prank(depositor);
-    _expansionController.mintUBIFromInterest(poolId, interest);
+    uint256 mintedHalf = _expansionController.mintUBIFromInterest(poolId, maxInterest);
+    assertGt(mintedHalf, 0);
+    assertEq(depositorBeforeHalf - reserveToken.balanceOf(depositor), halfMax);
+
+    // After a full day, the full allowance is replenished again.
+    skip(1 days);
+    vm.prank(depositor);
+    uint256 mintedNextDay = _expansionController.mintUBIFromInterest(poolId, 10e18);
+    assertGt(mintedNextDay, 0);
     assertEq(_expansionController.lastInterestMint(poolId), block.timestamp);
+    assertEq(_expansionController.interestAllowanceUsed(poolId), 10e18);
   }
 
   function test_interestCap_acrossExitContributionsAndReserveRatios() public {

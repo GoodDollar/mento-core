@@ -160,20 +160,29 @@ contract GoodDollarExpansionController is IGoodDollarExpansionController, Ownabl
 
     uint256 precisionMultiplier = 10 ** (18 - IERC20Metadata(exchange.reserveAsset).decimals());
     uint256 maxReserveInterestScaled = maxReserveInterestToTransfer * precisionMultiplier;
-    uint256 cappedInterestScaled = _capInterestMint(exchangeId, exchange, maxReserveInterestScaled);
+    (uint256 cappedInterestScaled, uint256 updatedUsed, uint256 windowLimit) = _capInterestMint(
+      exchangeId,
+      exchange,
+      maxReserveInterestScaled
+    );
 
     uint256 reserveInterestToTransfer = cappedInterestScaled / precisionMultiplier;
+    // slither-disable-next-line incorrect-equality
     if (reserveInterestToTransfer == 0) {
       return 0;
     }
 
+    // slither-disable-next-line divide-before-multiply
+    uint256 actualInterestScaled = reserveInterestToTransfer * precisionMultiplier;
     lastInterestMint[exchangeId] = block.timestamp;
+    interestWindowLimit[exchangeId] = windowLimit;
+    interestAllowanceUsed[exchangeId] = updatedUsed - (cappedInterestScaled - actualInterestScaled);
+
     require(
       IERC20(exchange.reserveAsset).transferFrom(msg.sender, reserve, reserveInterestToTransfer),
       "Transfer failed"
     );
 
-    uint256 actualInterestScaled = reserveInterestToTransfer * precisionMultiplier;
     amountMinted = goodDollarExchangeProvider.mintFromInterest(exchangeId, actualInterestScaled);
 
     IGoodDollar(exchange.tokenAddress).mint(address(distributionHelper), amountMinted);
@@ -190,18 +199,29 @@ contract GoodDollarExpansionController is IGoodDollarExpansionController, Ownabl
     IBancorExchangeProvider.PoolExchange memory exchange = IBancorExchangeProvider(address(goodDollarExchangeProvider))
       .getPoolExchange(exchangeId);
 
-    uint256 contractReserveBalance = IERC20(exchange.reserveAsset).balanceOf(reserve) *
-      (10 ** (18 - IERC20Metadata(exchange.reserveAsset).decimals()));
+    uint256 precisionMultiplier = 10 ** (18 - IERC20Metadata(exchange.reserveAsset).decimals());
+    uint256 contractReserveBalance = IERC20(exchange.reserveAsset).balanceOf(reserve) * precisionMultiplier;
 
     uint256 additionalReserveBalance = contractReserveBalance - exchange.reserveBalance;
     if (additionalReserveBalance > 0) {
-      uint256 cappedInterest = _capInterestMint(exchangeId, exchange, additionalReserveBalance);
-      if (cappedInterest == 0) {
+      (uint256 cappedInterest, uint256 updatedUsed, uint256 windowLimit) = _capInterestMint(
+        exchangeId,
+        exchange,
+        additionalReserveBalance
+      );
+      // Align capped interest to the reserve token's native decimals.
+      // slither-disable-next-line divide-before-multiply
+      uint256 actualInterestScaled = (cappedInterest / precisionMultiplier) * precisionMultiplier;
+      // slither-disable-next-line incorrect-equality
+      if (actualInterestScaled == 0) {
         return 0;
       }
 
       lastInterestMint[exchangeId] = block.timestamp;
-      amountMinted = goodDollarExchangeProvider.mintFromInterest(exchangeId, cappedInterest);
+      interestWindowLimit[exchangeId] = windowLimit;
+      interestAllowanceUsed[exchangeId] = updatedUsed - (cappedInterest - actualInterestScaled);
+
+      amountMinted = goodDollarExchangeProvider.mintFromInterest(exchangeId, actualInterestScaled);
       IGoodDollar(exchange.tokenAddress).mint(address(distributionHelper), amountMinted);
 
       // Ignored, because contracts only interacts with trusted contracts and tokens
@@ -298,25 +318,40 @@ contract GoodDollarExpansionController is IGoodDollarExpansionController, Ownabl
   }
 
   /**
-   * @notice Enforces the once-per-day cooldown and caps interest based on exit contribution.
+   * @notice Caps interest to a linearly replenishing daily allowance based on exit contribution.
+   * @dev Prevents small permissionless mints from consuming the entire daily cooldown window,
+   *      and locks the window's limit until the cooldown elapses to avoid same-window growth.
    * @param exchangeId The ID of the exchange.
    * @param exchange The exchange pool configuration.
    * @param reserveInterestScaled The requested interest amount scaled to 18 decimals.
-   * @return The capped interest amount scaled to 18 decimals.
+   * @return capped The capped interest amount scaled to 18 decimals.
+   * @return updatedUsed The allowance usage after applying `capped` (scaled to 18 decimals).
+   * @return windowLimit The active daily allowance limit (scaled to 18 decimals).
    */
   function _capInterestMint(
     bytes32 exchangeId,
     IBancorExchangeProvider.PoolExchange memory exchange,
     uint256 reserveInterestScaled
-  ) internal view returns (uint256) {
+  ) internal view returns (uint256 capped, uint256 updatedUsed, uint256 windowLimit) {
     uint256 lastMint = lastInterestMint[exchangeId];
-    require(
-      lastMint == 0 || block.timestamp >= lastMint + INTEREST_MINT_COOLDOWN,
-      "Interest mint cooldown not elapsed"
-    );
+    uint256 used = interestAllowanceUsed[exchangeId];
 
-    uint256 maxInterest = (exchange.reserveBalance * exchange.exitContribution) / BANCOR_MAX_WEIGHT;
-    return reserveInterestScaled > maxInterest ? maxInterest : reserveInterestScaled;
+    // slither-disable-next-line incorrect-equality
+    if (lastMint == 0 || block.timestamp >= lastMint + INTEREST_MINT_COOLDOWN) {
+      windowLimit = (exchange.reserveBalance * exchange.exitContribution) / BANCOR_MAX_WEIGHT;
+      used = 0;
+    } else {
+      windowLimit = interestWindowLimit[exchangeId];
+      if (block.timestamp > lastMint) {
+        uint256 elapsed = block.timestamp - lastMint;
+        uint256 replenished = (windowLimit * elapsed) / INTEREST_MINT_COOLDOWN;
+        used = replenished >= used ? 0 : used - replenished;
+      }
+    }
+
+    uint256 available = windowLimit > used ? windowLimit - used : 0;
+    capped = reserveInterestScaled > available ? available : reserveInterestScaled;
+    updatedUsed = used + capped;
   }
 
   // Feature flag controlling mintUBIFromInterest and mintUBIFromReserveBalance (defaults to false).
@@ -325,10 +360,16 @@ contract GoodDollarExpansionController is IGoodDollarExpansionController, Ownabl
   // Timestamp of the last interest-based UBI mint per exchange.
   mapping(bytes32 exchangeId => uint256) public lastInterestMint;
 
+  // Amount of the rolling daily interest allowance consumed as of lastInterestMint (scaled to 18 decimals).
+  mapping(bytes32 exchangeId => uint256) public interestAllowanceUsed;
+
+  // Locked daily allowance limit for the active cooldown window (scaled to 18 decimals).
+  mapping(bytes32 exchangeId => uint256) public interestWindowLimit;
+
   /**
    * @dev This empty reserved space is put in place to allow future versions to add new
    * variables without shifting down storage in the inheritance chain.
    * See https://docs.openzeppelin.com/contracts/4.x/upgradeable#storage_gaps
    */
-  uint256[49] private __gap;
+  uint256[47] private __gap;
 }
