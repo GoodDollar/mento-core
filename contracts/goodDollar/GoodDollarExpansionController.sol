@@ -27,6 +27,9 @@ contract GoodDollarExpansionController is IGoodDollarExpansionController, Ownabl
   // BANCOR_MAX_WEIGHT is used for BPS calculations in GoodDollarExchangeProvider
   uint32 public constant BANCOR_MAX_WEIGHT = 1e8;
 
+  // Minimum time between interest-based UBI mints for a given exchange
+  uint256 public constant INTEREST_MINT_COOLDOWN = 1 days;
+
   // Address of the distribution helper contract
   IDistributionHelper public distributionHelper;
 
@@ -149,16 +152,29 @@ contract GoodDollarExpansionController is IGoodDollarExpansionController, Ownabl
   /// @inheritdoc IGoodDollarExpansionController
   function mintUBIFromInterest(
     bytes32 exchangeId,
-    uint256 reserveInterest
+    uint256 maxReserveInterestToTransfer
   ) external whenMintFromInterestEnabled returns (uint256 amountMinted) {
-    require(reserveInterest > 0, "Reserve interest must be greater than 0");
+    require(maxReserveInterestToTransfer > 0, "Reserve interest must be greater than 0");
     IBancorExchangeProvider.PoolExchange memory exchange = IBancorExchangeProvider(address(goodDollarExchangeProvider))
       .getPoolExchange(exchangeId);
 
-    require(IERC20(exchange.reserveAsset).transferFrom(msg.sender, reserve, reserveInterest), "Transfer failed");
+    uint256 precisionMultiplier = 10 ** (18 - IERC20Metadata(exchange.reserveAsset).decimals());
+    uint256 maxReserveInterestScaled = maxReserveInterestToTransfer * precisionMultiplier;
+    uint256 cappedInterestScaled = _capInterestMint(exchangeId, exchange, maxReserveInterestScaled);
 
-    uint256 reserveInterestScaled = reserveInterest * (10 ** (18 - IERC20Metadata(exchange.reserveAsset).decimals()));
-    amountMinted = goodDollarExchangeProvider.mintFromInterest(exchangeId, reserveInterestScaled);
+    uint256 reserveInterestToTransfer = cappedInterestScaled / precisionMultiplier;
+    if (reserveInterestToTransfer == 0) {
+      return 0;
+    }
+
+    lastInterestMint[exchangeId] = block.timestamp;
+    require(
+      IERC20(exchange.reserveAsset).transferFrom(msg.sender, reserve, reserveInterestToTransfer),
+      "Transfer failed"
+    );
+
+    uint256 actualInterestScaled = reserveInterestToTransfer * precisionMultiplier;
+    amountMinted = goodDollarExchangeProvider.mintFromInterest(exchangeId, actualInterestScaled);
 
     IGoodDollar(exchange.tokenAddress).mint(address(distributionHelper), amountMinted);
 
@@ -179,7 +195,13 @@ contract GoodDollarExpansionController is IGoodDollarExpansionController, Ownabl
 
     uint256 additionalReserveBalance = contractReserveBalance - exchange.reserveBalance;
     if (additionalReserveBalance > 0) {
-      amountMinted = goodDollarExchangeProvider.mintFromInterest(exchangeId, additionalReserveBalance);
+      uint256 cappedInterest = _capInterestMint(exchangeId, exchange, additionalReserveBalance);
+      if (cappedInterest == 0) {
+        return 0;
+      }
+
+      lastInterestMint[exchangeId] = block.timestamp;
+      amountMinted = goodDollarExchangeProvider.mintFromInterest(exchangeId, cappedInterest);
       IGoodDollar(exchange.tokenAddress).mint(address(distributionHelper), amountMinted);
 
       // Ignored, because contracts only interacts with trusted contracts and tokens
@@ -275,13 +297,38 @@ contract GoodDollarExpansionController is IGoodDollarExpansionController, Ownabl
     return unwrap(powu(wrap(stepReserveRatioScalar), numberOfExpansions));
   }
 
+  /**
+   * @notice Enforces the once-per-day cooldown and caps interest based on exit contribution.
+   * @param exchangeId The ID of the exchange.
+   * @param exchange The exchange pool configuration.
+   * @param reserveInterestScaled The requested interest amount scaled to 18 decimals.
+   * @return The capped interest amount scaled to 18 decimals.
+   */
+  function _capInterestMint(
+    bytes32 exchangeId,
+    IBancorExchangeProvider.PoolExchange memory exchange,
+    uint256 reserveInterestScaled
+  ) internal view returns (uint256) {
+    uint256 lastMint = lastInterestMint[exchangeId];
+    require(
+      lastMint == 0 || block.timestamp >= lastMint + INTEREST_MINT_COOLDOWN,
+      "Interest mint cooldown not elapsed"
+    );
+
+    uint256 maxInterest = (exchange.reserveBalance * exchange.exitContribution) / BANCOR_MAX_WEIGHT;
+    return reserveInterestScaled > maxInterest ? maxInterest : reserveInterestScaled;
+  }
+
   // Feature flag controlling mintUBIFromInterest and mintUBIFromReserveBalance (defaults to false).
   bool public isMintFromInterestEnabled;
+
+  // Timestamp of the last interest-based UBI mint per exchange.
+  mapping(bytes32 exchangeId => uint256) public lastInterestMint;
 
   /**
    * @dev This empty reserved space is put in place to allow future versions to add new
    * variables without shifting down storage in the inheritance chain.
    * See https://docs.openzeppelin.com/contracts/4.x/upgradeable#storage_gaps
    */
-  uint256[50] private __gap;
+  uint256[49] private __gap;
 }
