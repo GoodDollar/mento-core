@@ -7,6 +7,7 @@ import { TradingLimitHelpers } from "../helpers/TradingLimitHelpers.sol";
 
 // Interfaces
 import { IBancorExchangeProvider } from "contracts/interfaces/IBancorExchangeProvider.sol";
+import { IERC20 } from "contracts/interfaces/IERC20.sol";
 import { IDistributionHelper } from "contracts/goodDollar/interfaces/IGoodProtocol.sol";
 
 // Contracts
@@ -48,6 +49,13 @@ contract XDC_GoodDollarExpansionForkTest is XDC_GoodDollarBaseForkTest(XDC_ID) {
     uint256 reserveInterest = 1000 * 1e18;
     deal(address(reserveToken), reserveInterestCollector, reserveInterest);
 
+    IBancorExchangeProvider.PoolExchange memory exchange = IBancorExchangeProvider(address(goodDollarExchangeProvider))
+      .getPoolExchange(exchangeId);
+    uint256 precisionMultiplier = 10 ** (18 - IERC20(address(reserveToken)).decimals());
+    uint256 capRaw = ((exchange.reserveBalance * exchange.exitContribution) / expansionController.BANCOR_MAX_WEIGHT()) /
+      precisionMultiplier;
+    uint256 expectedTransfer = reserveInterest > capRaw ? capRaw : reserveInterest;
+
     uint256 reserveBalanceBefore = reserveToken.balanceOf(address(goodDollarReserve));
     uint256 interestCollectorBalanceBefore = reserveToken.balanceOf(reserveInterestCollector);
     uint256 distributionHelperBalanceBefore = goodDollarToken.balanceOf(distributionHelperAddress);
@@ -62,8 +70,8 @@ contract XDC_GoodDollarExpansionForkTest is XDC_GoodDollarBaseForkTest(XDC_ID) {
     uint256 interestCollectorBalanceAfter = reserveToken.balanceOf(reserveInterestCollector);
     uint256 distributionHelperBalanceAfter = goodDollarToken.balanceOf(distributionHelperAddress);
 
-    assertEq(reserveBalanceAfter, reserveBalanceBefore + reserveInterest);
-    assertEq(interestCollectorBalanceAfter, interestCollectorBalanceBefore - reserveInterest);
+    assertEq(reserveBalanceAfter, reserveBalanceBefore + expectedTransfer);
+    assertEq(interestCollectorBalanceAfter, interestCollectorBalanceBefore - expectedTransfer);
     assertTrue(distributionHelperBalanceBefore < distributionHelperBalanceAfter);
     assertEq(priceBefore, priceAfter);
   }

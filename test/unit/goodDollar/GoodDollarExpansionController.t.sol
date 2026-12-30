@@ -815,4 +815,290 @@ contract GoodDollarExpansionControllerIntegrationTest is GoodDollarExpansionCont
     assertEq(token.balanceOf(distributionHelper), distributionHelperBalanceBefore + amountToMint);
     assertEq(reserveToken6DecimalsMock.balanceOf(interestCollector), interestCollectorBalanceBefore - reserveInterest);
   }
+
+  uint256 internal poolCounter;
+
+  function _create18DecimalPool(uint32 reserveRatio, uint32 exitContribution) internal returns (bytes32 poolId) {
+    string memory sym = string(abi.encodePacked("GS$", vm.toString(poolCounter++)));
+    ERC20Mock token18 = new ERC20Mock("Good$ Sandwich", sym, address(this), 0);
+    IBancorExchangeProvider.PoolExchange memory poolConfig = IBancorExchangeProvider.PoolExchange({
+      reserveAsset: address(reserveToken),
+      tokenAddress: address(token18),
+      tokenSupply: 1_000e18,
+      reserveBalance: 1_000e18,
+      reserveRatio: reserveRatio,
+      exitContribution: exitContribution
+    });
+
+    vm.mockCall(
+      reserveAddress,
+      abi.encodeWithSelector(IReserve(reserveAddress).isStableAsset.selector, address(token18)),
+      abi.encode(true)
+    );
+    vm.mockCall(
+      reserveAddress,
+      abi.encodeWithSelector(IReserve(reserveAddress).isCollateralAsset.selector, address(reserveToken)),
+      abi.encode(true)
+    );
+
+    vm.prank(avatarAddress);
+    poolId = _exchangeProvider.createExchange(poolConfig);
+    return poolId;
+  }
+
+  function test_mintUBIFromReserveBalance_whenExitContributionIsZero_mintsZeroAndPreventsSandwich() public {
+    bytes32 poolId = _create18DecimalPool(0.2 * 1e8, 0);
+    IBancorExchangeProvider.PoolExchange memory poolBefore = _exchangeProvider.getPoolExchange(poolId);
+
+    uint256 interest = 100e18;
+    uint256 tradeIn = 10_000e18;
+
+    deal(address(reserveToken), reserveAddress, poolBefore.reserveBalance + interest);
+
+    vm.prank(brokerAddress);
+    uint256 tokensBought = _exchangeProvider.swapIn(poolId, address(reserveToken), poolBefore.tokenAddress, tradeIn);
+    deal(address(reserveToken), reserveAddress, poolBefore.reserveBalance + interest + tradeIn);
+
+    // With exitContribution == 0, amount is capped to 0 and cooldown is not consumed.
+    uint256 actualMinted = _expansionController.mintUBIFromReserveBalance(poolId);
+    assertEq(actualMinted, 0);
+    assertEq(_expansionController.lastInterestMint(poolId), 0);
+
+    vm.prank(brokerAddress);
+    uint256 reserveOut = _exchangeProvider.swapIn(poolId, poolBefore.tokenAddress, address(reserveToken), tokensBought);
+    assertLe(reserveOut, tradeIn);
+  }
+
+  function test_mintUBIFromReserveBalance_sandwichWithExitContribution_stillReducesUBI() public {
+    bytes32 poolId = _create18DecimalPool(0.2 * 1e8, 0.1 * 1e8);
+    IBancorExchangeProvider.PoolExchange memory poolBefore = _exchangeProvider.getPoolExchange(poolId);
+
+    uint256 interest = 100e18;
+    uint256 tradeIn = 10_000e18;
+    uint256 honestMinted = (interest * poolBefore.tokenSupply) / poolBefore.reserveBalance; // 100e18
+
+    deal(address(reserveToken), reserveAddress, poolBefore.reserveBalance + interest);
+
+    vm.prank(brokerAddress);
+    uint256 tokensBought = _exchangeProvider.swapIn(poolId, address(reserveToken), poolBefore.tokenAddress, tradeIn);
+    deal(address(reserveToken), reserveAddress, poolBefore.reserveBalance + interest + tradeIn);
+
+    uint256 actualMinted = _expansionController.mintUBIFromReserveBalance(poolId);
+
+    vm.prank(brokerAddress);
+    uint256 reserveOut = _exchangeProvider.swapIn(poolId, poolBefore.tokenAddress, address(reserveToken), tokensBought);
+
+    // With 10% exit contribution and I = 10% of R0, the round-trip is unprofitable.
+    assertLt(reserveOut, tradeIn);
+
+    // Yet UBI minted to distributionHelper is still reduced by ~85.3%.
+    assertLt(actualMinted, honestMinted);
+    assertApproxEqRel(actualMinted, 14.69e18, 0.01e18);
+  }
+
+  function test_mintUBIFromInterest_whenExitContributionIsZero_mintsZeroAndPreventsSandwich() public {
+    bytes32 poolId = _create18DecimalPool(0.2 * 1e8, 0);
+    IBancorExchangeProvider.PoolExchange memory poolBefore = _exchangeProvider.getPoolExchange(poolId);
+
+    uint256 interest = 100e18;
+    uint256 tradeIn = 10_000e18;
+
+    address interestDepositor = makeAddr("InterestDepositor");
+    deal(address(reserveToken), interestDepositor, interest);
+    vm.prank(interestDepositor);
+    reserveToken.approve(address(_expansionController), interest);
+
+    vm.prank(brokerAddress);
+    uint256 tokensBought = _exchangeProvider.swapIn(poolId, address(reserveToken), poolBefore.tokenAddress, tradeIn);
+
+    // With exitContribution == 0, transfer is capped to 0, nothing is minted, and cooldown is not consumed.
+    vm.prank(interestDepositor);
+    uint256 actualMinted = _expansionController.mintUBIFromInterest(poolId, interest);
+    assertEq(actualMinted, 0);
+    assertEq(reserveToken.balanceOf(interestDepositor), interest);
+    assertEq(_expansionController.lastInterestMint(poolId), 0);
+
+    vm.prank(brokerAddress);
+    uint256 reserveOut = _exchangeProvider.swapIn(poolId, poolBefore.tokenAddress, address(reserveToken), tokensBought);
+    assertLe(reserveOut, tradeIn);
+  }
+
+  function test_interestMint_cooldownEnforcedOncePerDay() public {
+    bytes32 poolId = _create18DecimalPool(0.2 * 1e8, 0.1 * 1e8);
+    IBancorExchangeProvider.PoolExchange memory poolBefore = _exchangeProvider.getPoolExchange(poolId);
+    uint256 maxInterest = (poolBefore.reserveBalance * uint256(0.1 * 1e8)) / 1e8; // 100e18
+    uint256 minInterest = maxInterest / 100; // 1e18
+    uint256 interest = 10e18;
+
+    address depositor = makeAddr("Depositor");
+    deal(address(reserveToken), depositor, interest * 3);
+    vm.prank(depositor);
+    reserveToken.approve(address(_expansionController), interest * 3);
+
+    // Small calls below minimum revert and do NOT consume the cooldown.
+    vm.prank(depositor);
+    vm.expectRevert("Reserve interest below minimum");
+    _expansionController.mintUBIFromInterest(poolId, minInterest - 1);
+    assertEq(_expansionController.lastInterestMint(poolId), 0);
+
+    deal(address(reserveToken), reserveAddress, poolBefore.reserveBalance + minInterest - 1);
+    vm.expectRevert("Reserve interest below minimum");
+    _expansionController.mintUBIFromReserveBalance(poolId);
+    assertEq(_expansionController.lastInterestMint(poolId), 0);
+
+    // First valid mint succeeds even at initial timestamp < 1 days.
+    vm.prank(depositor);
+    _expansionController.mintUBIFromInterest(poolId, interest);
+    assertEq(_expansionController.lastInterestMint(poolId), block.timestamp);
+
+    // Second mint within 1 day reverts for both mintUBIFromInterest and mintUBIFromReserveBalance.
+    vm.prank(depositor);
+    vm.expectRevert("Interest mint cooldown not elapsed");
+    _expansionController.mintUBIFromInterest(poolId, interest);
+
+    deal(address(reserveToken), reserveAddress, poolBefore.reserveBalance + interest * 2);
+    vm.expectRevert("Interest mint cooldown not elapsed");
+    _expansionController.mintUBIFromReserveBalance(poolId);
+
+    // Just before 1 day still reverts.
+    skip(1 days - 1);
+    vm.prank(depositor);
+    vm.expectRevert("Interest mint cooldown not elapsed");
+    _expansionController.mintUBIFromInterest(poolId, interest);
+
+    // At exactly 1 day, mint succeeds again.
+    skip(1);
+    vm.prank(depositor);
+    _expansionController.mintUBIFromInterest(poolId, interest);
+    assertEq(_expansionController.lastInterestMint(poolId), block.timestamp);
+  }
+
+  function test_interestMint_whenExitContributionSetToZeroDuringCooldown_returnsZero() public {
+    bytes32 poolId = _create18DecimalPool(0.2 * 1e8, 0.1 * 1e8);
+    IBancorExchangeProvider.PoolExchange memory poolBefore = _exchangeProvider.getPoolExchange(poolId);
+    uint256 interest = 10e18;
+
+    address depositor = makeAddr("Depositor");
+    deal(address(reserveToken), depositor, interest * 2);
+    vm.prank(depositor);
+    reserveToken.approve(address(_expansionController), interest * 2);
+
+    // First mint succeeds and starts the cooldown.
+    vm.prank(depositor);
+    uint256 firstMinted = _expansionController.mintUBIFromInterest(poolId, interest);
+    assertGt(firstMinted, 0);
+    uint256 firstTimestamp = block.timestamp;
+    assertEq(_expansionController.lastInterestMint(poolId), firstTimestamp);
+
+    // Avatar sets exitContribution to 0 during the active cooldown.
+    vm.prank(avatarAddress);
+    _exchangeProvider.setExitContribution(poolId, 0);
+
+    // Both paths return 0 instead of reverting on cooldown, without transferring or updating lastInterestMint.
+    vm.prank(depositor);
+    assertEq(_expansionController.mintUBIFromInterest(poolId, interest), 0);
+    assertEq(reserveToken.balanceOf(depositor), interest);
+    assertEq(_expansionController.lastInterestMint(poolId), firstTimestamp);
+
+    deal(address(reserveToken), reserveAddress, poolBefore.reserveBalance + interest * 2);
+    assertEq(_expansionController.mintUBIFromReserveBalance(poolId), 0);
+    assertEq(_expansionController.lastInterestMint(poolId), firstTimestamp);
+  }
+
+  function test_interestCap_acrossExitContributionsAndReserveRatios() public {
+    uint32[4] memory reserveRatios = [
+      uint32(0.1 * 1e8),
+      uint32(0.2 * 1e8),
+      uint32(0.28571428 * 1e8),
+      uint32(0.5 * 1e8)
+    ];
+    uint32[4] memory exitContributions = [uint32(0), uint32(0.01 * 1e8), uint32(0.05 * 1e8), uint32(0.1 * 1e8)];
+
+    for (uint256 i = 0; i < reserveRatios.length; i++) {
+      for (uint256 j = 0; j < exitContributions.length; j++) {
+        uint32 ratio = reserveRatios[i];
+        uint32 exitContribution = exitContributions[j];
+        bytes32 poolId = _create18DecimalPool(ratio, exitContribution);
+        IBancorExchangeProvider.PoolExchange memory poolBefore = _exchangeProvider.getPoolExchange(poolId);
+        uint256 maxInterest = (poolBefore.reserveBalance * exitContribution) / 1e8;
+
+        // Passing maxInterest + 1 caps the transferred and minted amount to maxInterest.
+        address depositor = makeAddr("Depositor");
+        deal(address(reserveToken), depositor, maxInterest + 1);
+        vm.prank(depositor);
+        reserveToken.approve(address(_expansionController), maxInterest + 1);
+
+        vm.prank(depositor);
+        uint256 minted = _expansionController.mintUBIFromInterest(poolId, maxInterest + 1);
+
+        // Only maxInterest is transferred from depositor; 1 wei remains.
+        assertEq(reserveToken.balanceOf(depositor), 1);
+
+        if (exitContribution == 0) {
+          assertEq(minted, 0);
+          assertEq(_expansionController.lastInterestMint(poolId), 0);
+        } else {
+          assertGt(minted, 0);
+          assertEq(_expansionController.lastInterestMint(poolId), block.timestamp);
+          assertEq(_exchangeProvider.getPoolExchange(poolId).reserveBalance, poolBefore.reserveBalance + maxInterest);
+        }
+      }
+    }
+  }
+
+  function test_mintUBIFromReserveBalance_capsExcessReserveBalance() public {
+    bytes32 poolId = _create18DecimalPool(0.2 * 1e8, 0.05 * 1e8);
+    IBancorExchangeProvider.PoolExchange memory poolBefore = _exchangeProvider.getPoolExchange(poolId);
+    uint256 maxInterest = (poolBefore.reserveBalance * uint256(0.05 * 1e8)) / 1e8; // 50e18
+    uint256 excess = 200e18;
+
+    deal(address(reserveToken), reserveAddress, poolBefore.reserveBalance + maxInterest + excess);
+
+    uint256 minted = _expansionController.mintUBIFromReserveBalance(poolId);
+    uint256 expectedMinted = (maxInterest * poolBefore.tokenSupply) / poolBefore.reserveBalance;
+
+    assertEq(minted, expectedMinted);
+    assertEq(_exchangeProvider.getPoolExchange(poolId).reserveBalance, poolBefore.reserveBalance + maxInterest);
+    assertEq(_expansionController.lastInterestMint(poolId), block.timestamp);
+  }
+
+  function test_interestCap_preventsProfitableSandwichAtMaxAllowed() public {
+    uint32[3] memory reserveRatios = [uint32(0.1 * 1e8), uint32(0.2 * 1e8), uint32(0.5 * 1e8)];
+    uint32[3] memory exitContributions = [uint32(0.01 * 1e8), uint32(0.05 * 1e8), uint32(0.1 * 1e8)];
+
+    for (uint256 i = 0; i < reserveRatios.length; i++) {
+      for (uint256 j = 0; j < exitContributions.length; j++) {
+        bytes32 poolId = _create18DecimalPool(reserveRatios[i], exitContributions[j]);
+        IBancorExchangeProvider.PoolExchange memory poolBefore = _exchangeProvider.getPoolExchange(poolId);
+        uint256 maxInterest = (poolBefore.reserveBalance * exitContributions[j]) / 1e8;
+        uint256 tradeIn = 10_000e18;
+
+        address depositor = makeAddr("Depositor");
+        deal(address(reserveToken), depositor, maxInterest);
+        vm.prank(depositor);
+        reserveToken.approve(address(_expansionController), maxInterest);
+
+        vm.prank(brokerAddress);
+        uint256 tokensBought = _exchangeProvider.swapIn(
+          poolId,
+          address(reserveToken),
+          poolBefore.tokenAddress,
+          tradeIn
+        );
+
+        vm.prank(depositor);
+        _expansionController.mintUBIFromInterest(poolId, maxInterest);
+
+        vm.prank(brokerAddress);
+        uint256 reserveOut = _exchangeProvider.swapIn(
+          poolId,
+          poolBefore.tokenAddress,
+          address(reserveToken),
+          tokensBought
+        );
+
+        assertLt(reserveOut, tradeIn);
+      }
+    }
+  }
 }
