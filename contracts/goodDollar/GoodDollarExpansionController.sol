@@ -330,6 +330,12 @@ contract GoodDollarExpansionController is IGoodDollarExpansionController, Ownabl
     IBancorExchangeProvider.PoolExchange memory exchange,
     uint256 reserveInterestScaled
   ) internal view returns (uint256 capped, uint256 minInterest) {
+    uint256 maxInterest = (exchange.reserveBalance * exchange.exitContribution) / BANCOR_MAX_WEIGHT;
+    // slither-disable-next-line incorrect-equality
+    if (maxInterest == 0) {
+      return (0, 0);
+    }
+
     uint256 lastMint = lastInterestMint[exchangeId];
     // slither-disable-next-line incorrect-equality
     require(
@@ -337,7 +343,6 @@ contract GoodDollarExpansionController is IGoodDollarExpansionController, Ownabl
       "Interest mint cooldown not elapsed"
     );
 
-    uint256 maxInterest = (exchange.reserveBalance * exchange.exitContribution) / BANCOR_MAX_WEIGHT;
     capped = reserveInterestScaled > maxInterest ? maxInterest : reserveInterestScaled;
     minInterest = maxInterest / MIN_INTEREST_DIVISOR;
   }

@@ -973,6 +973,38 @@ contract GoodDollarExpansionControllerIntegrationTest is GoodDollarExpansionCont
     assertEq(_expansionController.lastInterestMint(poolId), block.timestamp);
   }
 
+  function test_interestMint_whenExitContributionSetToZeroDuringCooldown_returnsZero() public {
+    bytes32 poolId = _create18DecimalPool(0.2 * 1e8, 0.1 * 1e8);
+    IBancorExchangeProvider.PoolExchange memory poolBefore = _exchangeProvider.getPoolExchange(poolId);
+    uint256 interest = 10e18;
+
+    address depositor = makeAddr("Depositor");
+    deal(address(reserveToken), depositor, interest * 2);
+    vm.prank(depositor);
+    reserveToken.approve(address(_expansionController), interest * 2);
+
+    // First mint succeeds and starts the cooldown.
+    vm.prank(depositor);
+    uint256 firstMinted = _expansionController.mintUBIFromInterest(poolId, interest);
+    assertGt(firstMinted, 0);
+    uint256 firstTimestamp = block.timestamp;
+    assertEq(_expansionController.lastInterestMint(poolId), firstTimestamp);
+
+    // Avatar sets exitContribution to 0 during the active cooldown.
+    vm.prank(avatarAddress);
+    _exchangeProvider.setExitContribution(poolId, 0);
+
+    // Both paths return 0 instead of reverting on cooldown, without transferring or updating lastInterestMint.
+    vm.prank(depositor);
+    assertEq(_expansionController.mintUBIFromInterest(poolId, interest), 0);
+    assertEq(reserveToken.balanceOf(depositor), interest);
+    assertEq(_expansionController.lastInterestMint(poolId), firstTimestamp);
+
+    deal(address(reserveToken), reserveAddress, poolBefore.reserveBalance + interest * 2);
+    assertEq(_expansionController.mintUBIFromReserveBalance(poolId), 0);
+    assertEq(_expansionController.lastInterestMint(poolId), firstTimestamp);
+  }
+
   function test_interestCap_acrossExitContributionsAndReserveRatios() public {
     uint32[4] memory reserveRatios = [
       uint32(0.1 * 1e8),
